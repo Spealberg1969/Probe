@@ -44,43 +44,88 @@ jobs:
             "ndk;27.2.12479018" \
             "cmake;3.22.1"
 
+      - name: Locate Persistor project
+        id: project
+        shell: bash
+        run: |
+          echo "Repository structure:"
+          find . -maxdepth 4 \
+            \( -name gradlew -o -name settings.gradle.kts \) \
+            -print
+
+          WRAPPER=$(find . -type f -name gradlew \
+            -not -path '*/.gradle/*' | head -n 1)
+
+          if [ -z "$WRAPPER" ]; then
+            echo "ERROR: Gradle Wrapper not found"
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$WRAPPER")
+
+          if [ ! -f "$PROJECT_DIR/settings.gradle.kts" ] && \
+             [ ! -f "$PROJECT_DIR/settings.gradle" ]; then
+            echo "ERROR: Gradle settings file not found"
+            exit 1
+          fi
+
+          echo "Project directory: $PROJECT_DIR"
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
       - name: Grant execute permission
-        run: chmod +x ./gradlew
+        run: chmod +x gradlew
+        working-directory: ${{ steps.project.outputs.dir }}
 
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest --no-daemon
+        working-directory: ${{ steps.project.outputs.dir }}
 
       - name: Build ARM64 debug APK
         run: ./gradlew assembleDebug --no-daemon
+        working-directory: ${{ steps.project.outputs.dir }}
 
       - name: Verify APK
+        shell: bash
+        working-directory: ${{ steps.project.outputs.dir }}
         run: |
           APK="app/build/outputs/apk/debug/app-debug.apk"
 
-          test -f "$APK" || {
+          if [ ! -f "$APK" ]; then
             echo "ERROR: APK not found"
             exit 1
-          }
+          fi
 
-          echo "APK found:"
+          echo "APK:"
           ls -lh "$APK"
 
-          echo "Native libraries:"
-          unzip -Z1 "$APK" | grep '^lib/' || true
+          ABI_DIRS=$(unzip -Z1 "$APK" \
+            | awk -F/ '$1=="lib" && NF>=3 {print $2}' \
+            | sort -u)
+
+          echo "Detected ABIs:"
+          echo "$ABI_DIRS"
+
+          if [ -n "$ABI_DIRS" ] && \
+             [ "$ABI_DIRS" != "arm64-v8a" ]; then
+            echo "ERROR: Unexpected ABI detected"
+            exit 1
+          fi
 
       - name: Prepare APK
         run: |
           mkdir -p release
+
           cp app/build/outputs/apk/debug/app-debug.apk \
             release/Persistor-0.6.3-hybrid-matrix-arm64.apk
+        working-directory: ${{ steps.project.outputs.dir }}
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Persistor-0.6.3-hybrid-matrix-arm64
-          path: release/Persistor-0.6.3-hybrid-matrix-arm64.apk
+          path: ${{ steps.project.outputs.dir }}/release/Persistor-0.6.3-hybrid-matrix-arm64.apk
           if-no-files-found: error
           retention-days: 14
