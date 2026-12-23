@@ -1,0 +1,90 @@
+name: Persistor 0.6.3 ARM64 Build
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: persistor-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ARM64 APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK components
+        run: |
+          sdkmanager "platform-tools"
+          sdkmanager "platforms;android-34"
+          sdkmanager "build-tools;34.0.0"
+          sdkmanager "ndk;27.2.12479018"
+          sdkmanager "cmake;3.22.1"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant execute permission
+        run: chmod +x ./gradlew
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Build ARM64 debug APK
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Verify ARM64 architecture
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -f "$APK" ]; then
+            echo "ERROR: APK not found"
+            exit 1
+          fi
+
+          ABI_DIRS=$(unzip -Z1 "$APK" \
+            | awk -F/ '/^lib\// {print $2}' \
+            | sort -u)
+
+          echo "Detected ABIs:"
+          echo "$ABI_DIRS"
+
+          if [ "$ABI_DIRS" != "arm64-v8a" ]; then
+            echo "ERROR: APK contains unexpected ABI directories"
+            exit 1
+          fi
+
+      - name: Prepare APK
+        run: |
+          mkdir -p release
+
+          cp app/build/outputs/apk/debug/app-debug.apk \
+            release/Persistor-0.6.3-hybrid-matrix-arm64.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Persistor-0.6.3-hybrid-matrix-arm64
+          path: release/Persistor-0.6.3-hybrid-matrix-arm64.apk
+          if-no-files-found: error
+          retention-days: 14
